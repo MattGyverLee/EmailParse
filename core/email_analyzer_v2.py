@@ -18,6 +18,8 @@ from utils.dynamic_prompt_manager import DynamicPromptManager
 from utils.fast_rules import FastRuleEngine, FastRuleResult
 from utils.smart_truncator import SmartEmailTruncator
 from utils.metrics import MetricsTracker, AnalysisMetrics
+from core.progressive_thread_analyzer import ProgressiveThreadAnalyzer
+from utils.prompt_evolution_manager import PromptEvolutionManager
 
 @dataclass
 class EmailAnalysisResult:
@@ -44,13 +46,15 @@ class EmailAnalysisResult:
 class EmailAnalyzerV2:
     """Enhanced email analysis pipeline with optimizations"""
 
-    def __init__(self, config: Dict[str, Any], enable_metrics: bool = True):
+    def __init__(self, config: Dict[str, Any], enable_metrics: bool = True,
+                 enable_prompt_evolution: bool = False):
         """
         Initialize enhanced email analyzer
 
         Args:
             config: Configuration dictionary
             enable_metrics: Whether to track performance metrics
+            enable_prompt_evolution: Whether to enable prompt evolution features
         """
         self.config = config
         self.logger = logging.getLogger(__name__)
@@ -61,6 +65,22 @@ class EmailAnalyzerV2:
         self.smart_truncator = SmartEmailTruncator(max_length=4000)
         self.lm_client = LMStudioClient(config)
         self.prompt_manager = DynamicPromptManager()
+
+        # Thread analysis
+        self.thread_analyzer = ProgressiveThreadAnalyzer(
+            lm_client=self.lm_client,
+            enable_progressive=True
+        )
+
+        # Prompt evolution
+        self.enable_prompt_evolution = enable_prompt_evolution
+        if enable_prompt_evolution:
+            self.prompt_evolution = PromptEvolutionManager(
+                lm_client=self.lm_client,
+                config=config.get('prompt_evolution', {})
+            )
+        else:
+            self.prompt_evolution = None
 
         # Legacy prompt engine for fallback/updates
         self.prompt_engine = PromptEngine()
@@ -76,7 +96,10 @@ class EmailAnalyzerV2:
         if not self.lm_client.test_connection():
             self.logger.warning("LM Studio connection failed - LLM analysis will not work")
 
-        self.logger.info("EmailAnalyzerV2 initialized with all optimizations enabled")
+        self.logger.info(
+            f"EmailAnalyzerV2 initialized with all optimizations enabled. "
+            f"Prompt evolution: {enable_prompt_evolution}"
+        )
 
     def analyze_email(self, email_data: Dict[str, Any]) -> Optional[EmailAnalysisResult]:
         """
@@ -312,6 +335,40 @@ class EmailAnalyzerV2:
             self.metrics_tracker.print_comparison_summary()
 
         return results
+
+    def analyze_thread(self, thread_messages: List[Dict[str, Any]]) -> Dict[str, Any]:
+        """
+        Analyze an email thread using progressive analysis
+
+        Args:
+            thread_messages: List of messages in the thread
+
+        Returns:
+            Thread analysis result
+        """
+        try:
+            self.logger.info(f"Analyzing thread with {len(thread_messages)} messages")
+
+            # Use progressive thread analyzer
+            result = self.thread_analyzer.analyze_thread(thread_messages)
+
+            self.logger.info(
+                f"Thread analysis complete: {result.get('recommendation', 'UNKNOWN')}, "
+                f"detail level: {result.get('detail_level', 'unknown')}"
+            )
+
+            return result
+
+        except Exception as e:
+            self.logger.error(f"Failed to analyze thread: {e}", exc_info=True)
+            return {
+                'recommendation': 'KEEP',
+                'category': 'Analysis Error',
+                'confidence': 0.3,
+                'reasoning': f'Thread analysis failed: {e}',
+                'key_factors': ['Analysis error'],
+                'error': str(e)
+            }
 
     def update_prompt_from_feedback(self, email_data: Dict[str, Any], user_feedback: str,
                                   original_analysis: EmailAnalysisResult) -> bool:
